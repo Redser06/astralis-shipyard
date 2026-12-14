@@ -1,0 +1,50 @@
+name: Visual regression
+
+# The engine-eval matrix is the suite that took 50 minutes of run 43983652687
+# (five hulls, each burning a 600s timeout). It stays a real run — nightly,
+# from the Actions tab, or on a pull request carrying the `visual` label —
+# and it is not part of the required PR check.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 6 * * *'
+  pull_request:
+    types: [labeled, synchronize, reopened]
+
+jobs:
+  engine-eval:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      github.event_name == 'schedule' ||
+      github.event.label.name == 'visual' ||
+      contains(github.event.pull_request.labels.*.name, 'visual')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-${{ hashFiles('package-lock.json') }}
+
+      - run: npm ci
+
+      - name: Install Playwright browser
+        run: npx playwright install --with-deps chromium
+
+      - name: Engine eval
+        run: npm run test:visual:eval
+
+      - name: Upload Playwright report on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report-engine-eval
+          path: playwright-report/
+          retention-days: 7

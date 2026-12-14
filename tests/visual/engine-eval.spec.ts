@@ -212,6 +212,8 @@ interface EvalApi {
   windows(archetype: string, seed: number): Promise<WindowReport | null>;
   /** Screen-space box aft of the drives, for the thrust measurement. */
   aftRegion(archetype: string, size: number): Promise<Region | null>;
+  /** Completed renders of the application scene. Shadow and composer passes do not count. */
+  frameCount(): number;
   luminance(region: Region): Luminance;
   /** The ship's own screen-space box, so a comparison excludes the backdrop. */
   shipRegion(): Region | null;
@@ -326,6 +328,8 @@ function installHarness(): void {
 
   interface R3FState {
     clock: ClockLike;
+    /** Schedules a frame. Demand mode does not render a camera move without it. */
+    invalidate(): void;
     camera: Camera & {
       position: Vector3Like;
       updateMatrixWorld(force?: boolean): void;
@@ -340,6 +344,7 @@ function installHarness(): void {
   }
 
   let captured: { scene: Scene; camera: Camera } | null = null;
+  let presentedFrames = 0;
 
   const devtools = new EventTarget();
   devtools.addEventListener('observe', (event: Event) => {
@@ -351,8 +356,14 @@ function installHarness(): void {
       // The composer renders its own fullscreen-quad scene through the same
       // renderer, and it renders it last. Keying on `__r3f` keeps the scene
       // the application actually declared rather than the output pass.
-      if ((scene as R3FObject).__r3f) captured = { scene, camera };
+      // Counting after the call means the number only moves once that render
+      // has returned; the test waits on it so a readback is of a finished
+      // frame rather than of a buffer the rasteriser is still filling.
       original(scene, camera);
+      if ((scene as R3FObject).__r3f) {
+        captured = { scene, camera };
+        presentedFrames += 1;
+      }
     };
   });
   (window as unknown as { __THREE_DEVTOOLS__: EventTarget }).__THREE_DEVTOOLS__ = devtools;
@@ -564,6 +575,8 @@ function installHarness(): void {
 
   const api: EvalApi = {
     ready: () => resolve() !== null,
+
+    frameCount: () => presentedFrames,
 
     identify: () => {
       const found = resolve();
@@ -857,6 +870,7 @@ function installHarness(): void {
       found.scene.traverse((object) => {
         if ((object as MeshLike).isPoints) object.visible = false;
       });
+      store.invalidate();
       return true;
     },
 
@@ -872,6 +886,7 @@ function installHarness(): void {
       found.scene.traverse((object) => {
         if ((object as MeshLike).isPoints) object.visible = true;
       });
+      store.invalidate();
       return true;
     },
 
@@ -991,6 +1006,7 @@ function installHarness(): void {
         camera.lookAt(focus.x, focus.y, focus.z);
       }
       camera.updateMatrixWorld(true);
+      store.invalidate();
       return true;
     },
 
@@ -1006,6 +1022,7 @@ function installHarness(): void {
         camera.lookAt(target[0], target[1], target[2]);
       }
       camera.updateMatrixWorld(true);
+      store.invalidate();
       return true;
     },
 
@@ -1122,9 +1139,28 @@ const FROZEN_AT = 20;
  * repo's config already asks for it. Frozen, a reload reproduces the frame to
  * 0.2%.
  */
+/** Frames finished so far. Captured BEFORE the mutation that should produce the next one. */
+async function presentedFrameCount(page: Page): Promise<number> {
+  return page.evaluate(() => window.__eval?.frameCount() ?? 0);
+}
+
+/**
+ * Resolves once a render of the application scene has finished since `before`.
+ *
+ * The count has to be taken first. `invalidate()` only schedules a frame, and
+ * that frame often completes in the gap before the next `page.evaluate`, so a
+ * count taken afterwards waits for a frame nobody is going to render.
+ */
+async function waitUntilPresented(page: Page, before: number): Promise<void> {
+  await page.waitForFunction((n) => (window.__eval?.frameCount() ?? 0) > n, before, {
+    timeout: 20_000,
+  });
+}
+
 async function frozenSignature(page: Page, region: Region | null): Promise<string> {
+  const before = await presentedFrameCount(page);
   await page.evaluate((at) => window.__eval!.freezeFrame(at), FROZEN_AT);
-  await page.waitForTimeout(900);
+  await waitUntilPresented(page, before);
   const print = await page.evaluate((box) => window.__eval!.signature(box), region);
   await page.evaluate(() => window.__eval!.resumeFrame());
   return print;
@@ -1240,11 +1276,11 @@ test.afterAll(() => {
 
 for (const archetype of ARCHETYPES) {
   test(`engine eval: ${archetype.label}`, async ({ page }) => {
-    // Every hull runs the full matrix twice — once measured, once reloaded for
-    // the determinism check — and each pass drives a real WebGL2 scene through
-    // SwiftShader at a handful of frames a second. The suite's 90 s budget is
-    // for a single-interaction spec.
-    test.setTimeout(600_000);
+    // The behavioural specs are budgeted at 90s. One hull walks three
+    // conditions, reloads, and takes stills. 240s fails a wedged readback
+    // without the 600s stall that made each hull cost 10.1 minutes on run
+    // 43983652687.
+    test.setTimeout(240_000);
 
     const problems: string[] = [];
     page.on('console', (message) => {
@@ -1376,11 +1412,12 @@ for (const archetype of ARCHETYPES) {
       // socket so that every hull is photographed from the same relationship to
       // its plume rather than from the same world coordinate.
       if (subjects!.thruster) {
+        const before = await presentedFrameCount(page);
         await page.evaluate(
           (s) => window.__eval!.frame(s.target, s.direction, s.distance),
           subjects!.thruster,
         );
-        await page.waitForTimeout(1200);
+        await waitUntilPresented(page, before);
       }
       const region = await page.evaluate(
         (id) => window.__eval?.aftRegion(id, 96) ?? null,
@@ -1394,10 +1431,12 @@ for (const archetype of ARCHETYPES) {
       let burning: Luminance | null = null;
       if (region) {
         idle = await page.evaluate((r) => window.__eval!.luminance(r), region);
+        const beforeBurn = await presentedFrameCount(page);
         await page.getByRole('button', { name: /Test Burn/ }).click();
-        // Test Burn releases itself after 2.6 s, so the sample has to land
-        // inside that window.
-        await page.waitForTimeout(900);
+        // Test Burn releases itself after 2.6 s. Wait for the frame that was
+        // rendered with the burn on, rather than sleeping across a software
+        // frame that outlives the window.
+        await waitUntilPresented(page, beforeBurn);
         burning = await page.evaluate((r) => window.__eval!.luminance(r), region);
 
         const rise = burning.mean - idle.mean;
@@ -1420,8 +1459,8 @@ for (const archetype of ARCHETYPES) {
             .soft(ratio, `${detail}: only ${ratio.toFixed(2)}× brighter under throttle`)
             .toBeGreaterThan(THRUST_RELATIVE);
         }
-        // Let the burn lapse so the next condition starts from idle.
-        await page.waitForTimeout(2200);
+        // Let the 2.6 s burn lapse so the next condition starts from idle.
+        await page.waitForTimeout(2800);
       }
 
       /* --- R2 damage --- */

@@ -8,6 +8,9 @@ on:
 jobs:
   verify:
     runs-on: ubuntu-latest
+    # The behavioural suite has to finish well inside this. Run 43983652687
+    # spent 1h 16m because nothing stopped a 600s-per-hull stall.
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 
@@ -15,6 +18,11 @@ jobs:
         with:
           node-version: 22
           cache: npm
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-${{ hashFiles('package-lock.json') }}
 
       - run: npm ci
 
@@ -39,8 +47,10 @@ jobs:
       - name: Install Playwright browser
         run: npx playwright install --with-deps chromium
 
-      - name: Behavioural and visual tests
-        run: npm run test:visual
+      # Behavioural render checks only. The five-hull engine eval is
+      # .github/workflows/visual.yml (nightly, manual, or the `visual` label).
+      - name: Behavioural tests
+        run: npm run test:visual:pr
 
       - name: Upload Playwright report on failure
         if: failure()

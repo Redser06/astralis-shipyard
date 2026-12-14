@@ -6,14 +6,36 @@ import { expect, test, type Page } from '@playwright/test';
  * failed against the prototype.
  */
 
-/** Wait for the lazy render chunk, the canvas, and a few settled frames. */
+/**
+ * Wait until the ship has actually been drawn.
+ *
+ * A fixed sleep returns while SwiftShader is still inside the first frame, and
+ * the next framebuffer read then blocks in `drawImage` until that frame
+ * finishes — which is the timeout on run 43983652687. Polling the centre of
+ * the hero framing waits for a finished frame that contains the hull.
+ */
 async function waitForViewport(page: Page): Promise<void> {
   await page.waitForSelector('canvas', { timeout: 30_000 });
-  await page.waitForFunction(() => {
-    const canvas = document.querySelector('canvas');
-    return Boolean(canvas && canvas.width > 0 && canvas.height > 0);
-  });
-  await page.waitForTimeout(1500);
+  await page.waitForFunction(
+    () => {
+      const canvas = document.querySelector('canvas') as HTMLCanvasElement | null;
+      if (!canvas || canvas.width < 100 || canvas.height < 100) return false;
+      const off = document.createElement('canvas');
+      off.width = 8;
+      off.height = 8;
+      const ctx = off.getContext('2d', { willReadFrequently: true });
+      if (!ctx) return false;
+      ctx.drawImage(canvas, 400, 320, 160, 120, 0, 0, 8, 8);
+      const { data } = ctx.getImageData(0, 0, 8, 8);
+      for (let i = 0; i < data.length; i += 4) {
+        const level = ((data[i] ?? 0) + (data[i + 1] ?? 0) + (data[i + 2] ?? 0)) / 3;
+        if (level > 12) return true;
+      }
+      return false;
+    },
+    undefined,
+    { timeout: 30_000 },
+  );
 }
 
 /** Mean and peak luminance of a region of the WebGL framebuffer. */
@@ -48,7 +70,7 @@ async function signature(page: Page): Promise<string> {
     const off = document.createElement('canvas');
     off.width = 48;
     off.height = 30;
-    const ctx = off.getContext('2d');
+    const ctx = off.getContext('2d', { willReadFrequently: true });
     if (!ctx) throw new Error('no 2d context');
     ctx.drawImage(canvas, 0, 0, 48, 30);
     return Array.from(ctx.getImageData(0, 0, 48, 30).data).join(',');

@@ -29,6 +29,7 @@ import {
 } from '../../domain/plume';
 import { ENGINE_PROFILE } from './engineProfile';
 import type { RenderMode } from '../materials/renderModes';
+import { SOFTWARE_RENDER } from '../softwareRender';
 
 /**
  * The exhaust plume.
@@ -207,7 +208,13 @@ export function ExhaustPlume({
     // single worst bug in this repo's history, and it is what made the old
     // Test Burn silently do nothing.
     const target = plumeThrottle(burning, dead);
-    const throttle = reducedMotion ? target : spool(throttleRef.current, target, delta);
+    // Software rendering produces a handful of frames per second, and demand
+    // mode may only produce one after the click. Spooling across that single
+    // frame never reaches the burn the control is there to show, so the
+    // throttle steps straight to the command — the same shortcut reduced
+    // motion already takes.
+    const throttle =
+      reducedMotion || SOFTWARE_RENDER ? target : spool(throttleRef.current, target, delta);
     throttleRef.current = throttle;
 
     const extent = plumeExtent(sublight, throttle, nozzleRadius, extentRef.current);

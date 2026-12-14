@@ -13,6 +13,8 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:visual": "playwright test",
+    "test:visual:pr": "playwright test --project=behaviour",
+    "test:visual:eval": "playwright test --project=engine-eval",
     "test:visual:update": "playwright test --update-snapshots",
     "verify:bundle": "node scripts/verify-bundle.mjs"
   },

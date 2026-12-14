@@ -313,7 +313,7 @@ export function Viewport({
           suite moves to hardware rendering.
         */}
         {SOFTWARE_RENDER ? null : (
-          <EffectComposer enableNormalPass={false} multisampling={0}>
+          <EffectComposer enableNormalPass={false}>
             <Bloom
               intensity={mode === 'thermal' ? 1.05 : 0.45}
               luminanceThreshold={mode === 'wireframe' ? 0.15 : 0.84}

@@ -69,7 +69,7 @@ export default defineConfig({
       // software WebGL2 implementation, which is what makes pixels comparable
       // from run to run and machine to machine. The dev server this config
       // starts pairs these flags with VITE_SOFTWARE_RENDER, which drops the
-      // passes SwiftShader cannot finish (composer MSAA is already off).
+      // passes SwiftShader cannot finish. The production composer is unchanged.
       args: [
         '--use-gl=angle',
         '--use-angle=swiftshader',

@@ -23,6 +23,7 @@ import type { RenderMode } from './materials/renderModes';
 import { DroneSwarm } from './drones/DroneSwarm';
 import { ShuttleCraft } from './drones/ShuttleCraft';
 import { CinematicDirector, type CinematicCut } from './camera/CinematicDirector';
+import { SOFTWARE_RENDER } from './softwareRender';
 
 
 /**
@@ -31,23 +32,43 @@ import { CinematicDirector, type CinematicCut } from './camera/CinematicDirector
  * Also smoothly restores baseline 45° FOV when returning from cinematic warp cuts.
  */
 function CameraRig({ preset }: { preset: CameraPreset }) {
-  const { camera } = useThree();
+  const { camera, invalidate } = useThree();
   const target = useMemo(() => new Vector3(...PRESET_POSITIONS[preset]), [preset]);
   const animating = useRef(true);
+  const lastWritten = useRef(new Vector3());
+  const hasWritten = useRef(false);
 
   useEffect(() => {
     animating.current = true;
+    hasWritten.current = false;
   }, [preset]);
 
   useFrame((_, delta) => {
+    // A hitch must not snap the intro. Unclamped, one multi-second software
+    // frame makes the lerp factor ~1 and the camera jumps the whole way.
+    const frameDelta = Math.min(delta, 0.05);
     if (camera instanceof PerspectiveCamera && Math.abs(camera.fov - 45) > 0.02) {
-      camera.fov = MathUtils.damp(camera.fov, 45, 4.0, Math.min(0.05, delta));
+      camera.fov = MathUtils.damp(camera.fov, 45, 4.0, frameDelta);
       camera.updateProjectionMatrix();
     }
     if (!animating.current) return;
-    camera.position.lerp(target, 1 - Math.pow(0.0015, delta));
+
+    // Orbit controls, or the eval harness, teleported the camera. A step of
+    // the intro is a fraction of the remaining distance; anything above this
+    // did not come from the lerp. Keep going and the next frame eases that
+    // framing back to the preset, so a measurement aimed at the exhaust reads
+    // whatever the preset is looking at instead.
+    if (hasWritten.current && camera.position.distanceTo(lastWritten.current) > 0.75) {
+      animating.current = false;
+      return;
+    }
+
+    camera.position.lerp(target, 1 - Math.pow(0.0015, frameDelta));
     camera.lookAt(0, 0, 0);
+    lastWritten.current.copy(camera.position);
+    hasWritten.current = true;
     if (camera.position.distanceTo(target) < 0.05) animating.current = false;
+    else if (SOFTWARE_RENDER) invalidate();
   });
 
   return null;
@@ -65,7 +86,7 @@ function LightingRig({ intensity }: { intensity: number }) {
       <directionalLight
         position={[12, 16, 10]}
         intensity={intensity}
-        castShadow
+        castShadow={!SOFTWARE_RENDER}
         shadow-mapSize={[2048, 2048]}
         shadow-camera-near={1}
         shadow-camera-far={70}
@@ -174,13 +195,18 @@ export function Viewport({
 
   return (
     <Canvas
-      shadows={{ type: PCFShadowMap }}
-      dpr={[1, 2]}
+      // Demand mode stops the loop between interactions. An always-on loop on
+      // SwiftShader keeps a multi-second frame in flight, and the suite's
+      // framebuffer read then blocks until that frame finishes — which is the
+      // `page.evaluate` timeout on run 43983652687.
+      frameloop={SOFTWARE_RENDER ? 'demand' : 'always'}
+      shadows={SOFTWARE_RENDER ? false : { type: PCFShadowMap }}
+      dpr={SOFTWARE_RENDER ? [1, 1] : [1, 2]}
       camera={{ position: PRESET_POSITIONS.hero, fov: 45, near: 0.1, far: 600 }}
       gl={{
         antialias: false, // SMAA in the composer handles this
         toneMapping: ACESFilmicToneMapping,
-        powerPreference: 'high-performance',
+        powerPreference: SOFTWARE_RENDER ? 'low-power' : 'high-performance',
         // Lets the framebuffer be read back after render — required by the
         // visual regression suite, and by any future "save a still" feature.
         preserveDrawingBuffer: true,
@@ -251,7 +277,10 @@ export function Viewport({
             <CameraRig preset={cameraPreset} />
             <OrbitControls
               makeDefault
-              enableDamping
+              // Damping fires a change every frame, which in demand mode would
+              // schedule the next frame forever and put the rasteriser back
+              // in the readback's way.
+              enableDamping={!SOFTWARE_RENDER}
               dampingFactor={0.08}
               minDistance={8}
               maxDistance={90}
@@ -283,15 +312,17 @@ export function Viewport({
           Revisit if the scene gains lighter, more diffuse surfaces, or if the
           suite moves to hardware rendering.
         */}
-        <EffectComposer enableNormalPass={false}>
-          <Bloom
-            intensity={mode === 'thermal' ? 1.05 : 0.45}
-            luminanceThreshold={mode === 'wireframe' ? 0.15 : 0.84}
-            luminanceSmoothing={0.26}
-            mipmapBlur
-          />
-          <SMAA />
-        </EffectComposer>
+        {SOFTWARE_RENDER ? null : (
+          <EffectComposer enableNormalPass={false}>
+            <Bloom
+              intensity={mode === 'thermal' ? 1.05 : 0.45}
+              luminanceThreshold={mode === 'wireframe' ? 0.15 : 0.84}
+              luminanceSmoothing={0.26}
+              mipmapBlur
+            />
+            <SMAA />
+          </EffectComposer>
+        )}
       </Suspense>
     </Canvas>
   );

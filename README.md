@@ -221,7 +221,9 @@ Gates:
 npm run typecheck      # tsc --noEmit, strict
 npm run lint           # ESLint, exhaustive-deps as error
 npm test               # Vitest — domain unit tests, no GPU required
-npm run test:visual    # Playwright — behavioural/render tests
+npm run test:visual    # Playwright — behavioural specs and the engine-eval matrix
+npm run test:visual:pr # behavioural specs only (what CI runs on every PR)
+npm run test:visual:eval # five-hull engine eval (nightly / the `visual` label)
 npm run verify:bundle  # fails if an API key ever reaches the client bundle
 ```
 
@@ -378,8 +380,9 @@ the shell imports at module scope must stay free of `three`, which is why
 
 ## 9. Contributing
 
-CI gates typecheck, lint, unit tests, build and the browser suite on every PR. Beyond
-that:
+CI gates typecheck, lint, unit tests, build, the bundle check and the behavioural
+browser specs on every PR. The engine-eval matrix runs nightly, on
+`workflow_dispatch`, and on a pull request labelled `visual`. Beyond that:
 
 1. **Run the app and click what you changed.** Most defects in this codebase's history
    would have been caught by opening it.

@@ -30,46 +30,53 @@ const ORIGIN = `http://localhost:${PORT}`;
 export default defineConfig({
   testDir: './tests/visual',
   fullyParallel: false,
+  // SwiftShader does not gain a GPU from a second worker. Run 43983652687
+  // already used one worker; a second context would only add another
+  // rasteriser on the same cores.
   workers: 1,
   forbidOnly: Boolean(process.env.CI),
   retries: 0,
 
   /**
-   * Per-test budget, raised from Playwright's 30 s default.
+   * Per-test budget for the behavioural project.
    *
-   * Not a workaround for a slow test — a correction to a budget that never
-   * matched this suite. Every spec here drives a real WebGL2 scene through
-   * SwiftShader, which renders ~200–390 draw calls at four to five frames a
-   * second on a developer machine. Playwright's actionability checks wait for
-   * an element's box to be stable across consecutive frames, so at 4 fps a
-   * single click costs seconds before the assertion even runs.
-   *
-   * The margin was already thin — the slowest passing spec sat at 17 s of 30 —
-   * and 'renders deterministically across reloads' does strictly more work than
-   * any other: two full page reloads, each re-instantiating the render stack,
-   * plus two panel interactions. It timed out at 30.5 s, and it does so at
-   * commit 9fbb250 too, before any of the four subsystems landed, so this is
-   * the budget being wrong rather than a regression in the scene.
-   *
-   * 90 s keeps every spec comfortable while still failing loudly on a genuine
-   * hang. It is not a per-test override, because the next spec to grow a step
-   * would hit exactly the same wall.
+   * The engine-eval project overrides this. Its previous override was 600s per
+   * hull, and on run 43983652687 every hull consumed the entire 600s inside a
+   * canvas readback or a screenshot stability wait, which is where the 1h 14m
+   * went. 90s is enough for a behavioural spec once a frame actually finishes,
+   * and a hang fails here instead of stacking ten-minute stalls.
    */
   timeout: 90_000,
-  reporter: process.env.CI ? 'list' : [['list'], ['html', { open: 'never' }]],
+  /**
+   * Caps a wedged suite. The job timeout is the other half: this stops
+   * Playwright itself, the workflow timeout stops the runner.
+   */
+  globalTimeout: process.env.CI ? 30 * 60 * 1000 : undefined,
+  reporter: [['list'], ['html', { open: 'never' }]],
 
   use: {
+    ...devices['Desktop Chrome'],
+    viewport: { width: 1440, height: 900 },
+    deviceScaleFactor: 1,
     baseURL: ORIGIN,
-    trace: 'retain-on-failure',
+    // A retained trace of a multi-minute WebGL test screenshots every action.
+    // Five of those, kept after failure, are what pushed the runner into
+    // closing the browser late in run 43983652687. CI keeps the HTML report.
+    trace: process.env.CI ? 'off' : 'retain-on-failure',
+    screenshot: 'only-on-failure',
     launchOptions: {
       // Headless Chromium has no GPU; SwiftShader gives a deterministic
-      // software WebGL2 implementation, which is what makes the screenshots
-      // comparable from run to run and machine to machine.
+      // software WebGL2 implementation, which is what makes pixels comparable
+      // from run to run and machine to machine. The dev server this config
+      // starts pairs these flags with VITE_SOFTWARE_RENDER, which drops the
+      // passes SwiftShader cannot finish. The production composer is unchanged.
       args: [
         '--use-gl=angle',
         '--use-angle=swiftshader',
         '--enable-unsafe-swiftshader',
         '--disable-lcd-text',
+        '--disable-dev-shm-usage',
+        '--disable-gpu-sandbox',
       ],
     },
   },
@@ -83,12 +90,16 @@ export default defineConfig({
 
   projects: [
     {
-      name: 'chromium',
-      use: {
-        ...devices['Desktop Chrome'],
-        viewport: { width: 1440, height: 900 },
-        deviceScaleFactor: 1,
-      },
+      // What pull requests and pushes run. One interaction per spec.
+      name: 'behaviour',
+      testMatch: /render\.spec\.ts/,
+    },
+    {
+      // Five hulls, three conditions, a reload, and stills. Nightly,
+      // workflow_dispatch, and a PR labelled `visual` — not every push.
+      name: 'engine-eval',
+      testMatch: /engine-eval\.spec\.ts/,
+      timeout: 240_000,
     },
   ],
 
@@ -97,5 +108,9 @@ export default defineConfig({
     url: ORIGIN,
     reuseExistingServer: !process.env.CI,
     timeout: 120_000,
+    env: {
+      ...process.env,
+      VITE_SOFTWARE_RENDER: 'true',
+    },
   },
 });
